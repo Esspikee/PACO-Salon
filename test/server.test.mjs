@@ -132,9 +132,11 @@ test('serves the four views with server connectivity enabled', async t => {
     assert.match(html, /button\.setPointerCapture\(capturePointer\)/)
     assert.match(html, /#paper-tickets \.pt-service\{touch-action:pan-y/)
     assert.match(html, /button\.addEventListener\("touchmove"[\s\S]*?\{ passive: false \}\)/)
-    assert.match(html, /saveServiceOrder\(names\)/)
+    assert.match(html, /saveServiceOrder\(names, activeWorker\?\.specialty\)/)
     assert.match(html, /names\.splice\(names\.indexOf\(moved\), 1\)/)
-    assert.doesNotMatch(html, /target\.(?:before|after)\(button\)/)
+    const ticketDrag = html.match(/content\.querySelectorAll\("\[data-service\]"\)\.forEach\(\(button\) => \{\s+let timer[\s\S]*?content\.querySelectorAll\("\[data-edit-supplies\]"\)/)?.[0] || ''
+    assert.ok(ticketDrag.length)
+    assert.doesNotMatch(ticketDrag, /target\.(?:before|after)\(button\)/)
     assert.match(html, /suppressServiceClickUntil = Date\.now\(\) \+ 400/)
     assert.match(html, /if \(button\.dataset\.dragged === "true" \|\| Date\.now\(\) < suppressServiceClickUntil \|\| !activeWorker\) return/)
     assert.match(html, /<section class="pt-ticket-actions"><nav class="pt-tabs">/)
@@ -169,7 +171,8 @@ test('serves the four views with server connectivity enabled', async t => {
     assert.match(html, /hiddenMenu\?\.style\.setProperty\("display", "block", "important"\)/)
     assert.match(html, /appearanceSource\.open = !appearanceSource\.open/)
     assert.match(html, /const visible = getAllServices\(\)/)
-    assert.match(html, /class="pt-service-order"/)
+    assert.match(html, /data-organize-services="ESTILISTA">Organizar estilistas<\/button>/)
+    assert.match(html, /data-organize-services="MANICURISTA">Organizar manicuristas<\/button>/)
     assert.match(html, /const SERVICE_ROLES = \[\["MANICURISTA", "Manicuristas"\], \["ESTILISTA", "Estilistas"\], \["AUXILIAR", "Auxiliar"\]\]/)
     assert.match(html, /class="pt-price-column"/)
     assert.match(html, /type="checkbox" name="\\?\$\{esc\(name\)\}" value="\\?\$\{role\}\"/)
@@ -1227,6 +1230,10 @@ test('service specialty filters the catalog and honors saved changes', async () 
   assert.deepEqual(Array.from(context.forSpecialty('MANICURISTA')), ['MANICURE', 'MANICURE SECADO RAPIDO', 'PRODUCTO'])
   assert.deepEqual(Array.from(context.forSpecialty('ESTILISTA')), ['CORTE DAMA', 'AFEITADA DE BARBA', 'PRODUCTO'])
   assert.deepEqual(Array.from(context.forSpecialty('AUXILIAR')), ['MANICURE', 'CORTE DAMA', 'AFEITADA DE BARBA', 'PRODUCTO'])
+  settings.set('salon-service-specialties-v1', JSON.stringify({'CORTE DAMA': ['ESTILISTA', 'AUXILIAR'], 'MANICURE': ['MANICURISTA', 'AUXILIAR'], __serviceOrderByRole: {MANICURISTA: ['PRODUCTO', 'MANICURE'], ESTILISTA: ['AFEITADA DE BARBA', 'CORTE DAMA']}}))
+  assert.deepEqual(Array.from(context.forSpecialty('MANICURISTA')), ['PRODUCTO', 'MANICURE', 'MANICURE SECADO RAPIDO'])
+  assert.deepEqual(Array.from(context.forSpecialty('ESTILISTA')), ['AFEITADA DE BARBA', 'CORTE DAMA', 'PRODUCTO'])
+  assert.deepEqual(Array.from(context.forSpecialty('AUXILIAR')), ['AFEITADA DE BARBA', 'CORTE DAMA', 'MANICURE', 'PRODUCTO'])
 })
 
 test('service order persists and keeps PRODUCTO available', async () => {
@@ -1240,11 +1247,14 @@ test('service order persists and keeps PRODUCTO available', async () => {
     SERVICES_BY_SPECIALTY: {MANICURISTA: ['MANICURE'], ESTILISTA: ['CORTE']},
     localStorage: {getItem: key => settings.get(key) ?? null, setItem: (key, value) => settings.set(key, value)}
   }
-  runInNewContext(html.slice(start, end) + '\nglobalThis.catalog = getAllServices; globalThis.reorder = saveServiceOrder;', context)
+  runInNewContext(html.slice(start, end) + '\nglobalThis.catalog = getAllServices; globalThis.reorder = saveServiceOrder; globalThis.forSpecialty = servicesForSpecialty;', context)
   assert.deepEqual(Array.from(context.catalog()), ['CORTE', 'MANICURE', 'PRODUCTO'])
   context.reorder(['PRODUCTO', 'CORTE', 'MANICURE'])
   assert.deepEqual(Array.from(context.catalog()), ['PRODUCTO', 'CORTE', 'MANICURE'])
   assert.deepEqual(JSON.parse(settings.get('specialties')).__serviceOrder, ['PRODUCTO', 'CORTE', 'MANICURE'])
+  context.reorder(['MANICURE', 'PRODUCTO'], 'MANICURISTA')
+  assert.deepEqual(Array.from(context.forSpecialty('MANICURISTA')), ['MANICURE', 'PRODUCTO'])
+  assert.deepEqual(Array.from(context.forSpecialty('ESTILISTA')), ['PRODUCTO', 'CORTE'])
 })
 
 test('each view keeps the server ticket counter and existing paper numbers', async () => {
@@ -1268,31 +1278,43 @@ test('each view keeps the server ticket counter and existing paper numbers', asy
   }
 })
 
-test('service position numbers set the left-to-right ticket order in every view', async () => {
+test('the full-screen organizer saves a held service at its drop position in every view', async () => {
   for (const view of ['main', 'auxiliar', 'manicuristas', 'estilistas', 'juan-pablo-2.0', 'william']) {
-    const html = await readFile(path.join(root, 'htmls', `${view}.html`), 'utf8')
-    const start = html.indexOf('        const currentOrder = getAllServices();')
-    const end = html.indexOf('        specialties.__requiresSupplies = requirements;', start)
+    const html = (await readFile(path.join(root, 'htmls', `${view}.html`), 'utf8')).replace(/\r\n/g, '\n')
+    const start = html.indexOf('        grid.querySelectorAll("[data-organize-service]").forEach((button) => {')
+    const end = html.indexOf('      }));\n      const refreshSupplies', start)
     assert.ok(start > 0 && end > start, view)
-    const names = ['CORTE', 'COLOR', 'PRODUCTO']
-    const requested = new Map(names.map((name, index) => [`order:${name}`, String(index + 1)]))
-    const run = () => {
-      const context = {
-        form: {get: name => requested.get(name) ?? '', getAll: () => ['ESTILISTA']},
-        getAllServices: () => names, validServiceRoles: roles => roles,
-        priceNumber: value => Number(value), updated: {}, specialties: {}, requirements: {},
-        alert: message => {throw Error(message)}
-      }
-      runInNewContext('(function () {\n' + html.slice(start, end) + '\nglobalThis.order = specialties.__serviceOrder;\n})()', context)
-      return Array.from(context.order)
+    assert.ok(html.includes('data-organize-services="ESTILISTA">Organizar estilistas</button>'), view)
+    assert.ok(html.includes('data-organize-services="MANICURISTA">Organizar manicuristas</button>'), view)
+    assert.ok(!html.includes('name="order:${esc(name)}"'), view)
+    const items = ['CORTE', 'COLOR', 'PRODUCTO'].map(name => ({
+      dataset: {organizeService: name}, classList: {add() {}, remove() {}}, handlers: new Map(),
+      addEventListener(event, handler) {this.handlers.set(event, handler)},
+      getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100})
+    }))
+    const grid = {children: items, clientWidth: 600, querySelectorAll: () => items, getBoundingClientRect: () => ({top: 0, bottom: 500})}
+    for (const item of items) {
+      item.parentElement = grid
+      item.before = moved => {items.splice(items.indexOf(moved), 1); items.splice(items.indexOf(item), 0, moved)}
+      item.after = moved => {items.splice(items.indexOf(moved), 1); items.splice(items.indexOf(item) + 1, 0, moved)}
     }
-    requested.set('order:PRODUCTO', '1')
-    assert.deepEqual(run(), ['PRODUCTO', 'CORTE', 'COLOR'], view)
-    requested.set('order:PRODUCTO', '3')
-    requested.set('order:CORTE', '3')
-    assert.deepEqual(run(), ['COLOR', 'PRODUCTO', 'CORTE'], view)
-    requested.set('order:CORTE', '0')
-    assert.throws(run, /Orden inválido/, view)
+    let timer, saved
+    const context = {
+      grid, status: {textContent: ''}, saving: false, specialty: 'MANICURISTA', SERVICE_SPECIALTIES_KEY: 'specialties',
+      setTimeout: callback => {timer = callback; return 1}, clearTimeout: () => {timer = null},
+      requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+      document: {elementFromPoint: () => ({closest: () => items[2]})},
+      localStorage: {saveSettings: async values => {saved = values.specialties.__serviceOrderByRole.MANICURISTA; return true}},
+      getServiceSpecialties: () => ({}), servicesForSpecialty: () => items.map(item => item.dataset.organizeService)
+    }
+    runInNewContext(html.slice(start, end), context)
+    const touch = (x, y) => ({touches: [{clientX: x, clientY: y}], preventDefault() {}})
+    items[0].handlers.get('touchstart')(touch(10, 10))
+    timer()
+    items[0].handlers.get('touchmove')(touch(90, 90))
+    items[0].handlers.get('touchend')()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(Array.from(saved), ['COLOR', 'PRODUCTO', 'CORTE'], view)
   }
 })
 
@@ -1585,7 +1607,7 @@ test('tablet ticket services move to the held drop position', async () => {
     let timer
     let saved
     const context = {
-      content: {querySelectorAll: () => [items[0]]}, Date: {now: () => 100}, suppressServiceClickUntil: 0,
+      content: {querySelectorAll: () => [items[0]]}, Date: {now: () => 100}, suppressServiceClickUntil: 0, activeWorker: {specialty: 'MANICURISTA'},
       setTimeout: callback => {timer = callback; return 1}, clearTimeout() {},
       document: {elementFromPoint: () => ({closest: () => items[2]})},
       saveServiceOrder: names => {saved = Array.from(names)}, renderTickets() {}, root: {}, alert: message => {throw Error(message)}
@@ -1628,7 +1650,7 @@ test('phone ticket service picker reorders on a hold and drag without turning a 
     let saved = []
     let prevented = false
     const context = {
-      tiles: items, Date: {now: () => 100}, suppressServiceClickUntil: 0,
+      tiles: items, Date: {now: () => 100}, suppressServiceClickUntil: 0, activeWorker: {specialty: 'MANICURISTA'},
       setTimeout: callback => {timers.push(callback); return timers.length}, clearTimeout() {},
       document: {elementFromPoint: () => ({closest: () => items[2]})},
       saveServiceOrder: names => {saved = Array.from(names)}, alert: message => {throw Error(message)}
