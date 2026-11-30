@@ -1,6 +1,6 @@
 # JOSEPP — servidor local de turnos
 
-Esta carpeta contiene el servidor y cuatro pantallas conectadas: principal, auxiliar, manicuristas y estilistas. El PC guarda el estado y las tablets lo comparten por la red Wi‑Fi del salón. No necesita internet después de la instalación. La arquitectura y los cambios actuales están documentados en `README.md`.
+Esta carpeta contiene el servidor y cuatro vistas generales y dos vistas personales para teléfonos. El PC guarda el estado y las tablets lo comparten por la red Wi‑Fi del salón. No necesita internet después de la instalación. Consulta [README.md](README.md) para las rutas y [ARCHITECTURE.md](ARCHITECTURE.md) para restaurar respaldos.
 
 ## Primera instalación en el PC servidor
 
@@ -24,8 +24,10 @@ En las tablets utiliza la dirección IP que aparece en la ventana del servidor, 
 - Estilistas: `http://192.168.1.50:8080/estilistas`
 - Principal: `http://192.168.1.50:8080/main`
 - Auxiliar: `http://192.168.1.50:8080/auxiliar`
+- Juan Pablo: `http://192.168.1.50:8080/juan-pablo-2.0`
+- William: `http://192.168.1.50:8080/william`
 
-Guarda cada dirección como favorito o acceso directo en la tablet. El PC y ambas tablets deben permanecer conectados al mismo Wi‑Fi. Conviene reservar la dirección IP del PC en el router para que los favoritos no cambien; la opción suele llamarse **reserva DHCP** o **dirección fija**.
+Guarda cada dirección como favorito o acceso directo en la tablet. El PC y los dispositivos deben permanecer conectados al mismo Wi‑Fi. Conviene reservar la dirección IP del PC en el router para que los favoritos no cambien; la opción suele llamarse **reserva DHCP** o **dirección fija**.
 
 ## Inicio automático
 
@@ -46,7 +48,7 @@ Haz esta importación una sola vez. Desde ese momento los cambios se guardan cen
 
 El equipo y el tablero se guardan en `data/tablero.json`; los tickets y sus ajustes se guardan en `data/tickets.json`. Ambos archivos se crean automáticamente. No los edites mientras el servidor esté abierto. **Exportar copia** desde Equipo y ajustes cubre el tablero/equipo; para una copia completa conserva también `data/tickets.json`.
 
-En las filas, un toque corto sobre una tarjeta envía a la persona al final. Una pulsación larga sobre el nombre abre la opción de deshabilitarla por el día. Para colocarla en una posición específica, mantén presionados los seis puntos situados a la derecha y arrastra la tarjeta.
+En las filas, un toque corto sobre una tarjeta envía a la persona al final. Para colocarla en una posición específica, mantén presionada la tarjeta y arrástrala dentro de su columna.
 
 La función **Deshacer** revierte la última acción compartida mientras el servidor permanezca abierto. Reiniciar el servidor conserva el equipo y el orden, pero vacía la lista temporal de acciones para deshacer.
 
