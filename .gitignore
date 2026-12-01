@@ -1,6 +1,12 @@
 # Live salon records are created and updated by the server.
 data/
 backups/
+salon.sqlite*
+sqlite-initialized
+node_modules/
+.env
+.env.*
+!.env.example
 
 # Local server output and temporary files.
 *.log

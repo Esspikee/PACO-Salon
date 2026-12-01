@@ -4,7 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {fileURLToPath, pathToFileURL} from 'node:url'
-import {copyFile, mkdir, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises'
+import {access, mkdir, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises'
+
+import {SalonDatabase, databaseName, readSalonDatabase} from './salon-database.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const clone = value => structuredClone(value)
@@ -48,32 +50,12 @@ function isOnSchedule(person, now = new Date()) {
 }
 
 export class SalonStore {
-  constructor({dataDirectory, seedPath}) {
-    this.dataDirectory = dataDirectory
-    this.seedPath = seedPath
-    this.statePath = path.join(dataDirectory, 'tablero.json')
-    this.recoveredFromBackup = false
-    this.state = null
+  constructor(database, board) {
+    this.database = database
+    this.statePath = database.filename || 'MySQL'
+    this.state = board
     this.undo = []
     this.operations = new Set()
-  }
-
-  async initialize() {
-    await mkdir(this.dataDirectory, {recursive: true})
-    try {
-      this.state = validateBackup(JSON.parse(await readFile(this.statePath, 'utf8')))
-    } catch (error) {
-      if (error?.code === 'ENOENT') {
-        const seed = JSON.parse(await readFile(this.seedPath, 'utf8'))
-        this.state = validateBackup(Array.isArray(seed) ? {format: 'salon-queue', schema: 1, version: 1, workers: seed} : seed)
-        await this.persist(this.state)
-      } else {
-        try {this.state = validateBackup(JSON.parse(await readFile(this.statePath + '.bak', 'utf8')))}
-        catch {throw new Error(`No se pudo leer ${this.statePath}: ${error.message}`)}
-        this.recoveredFromBackup = true
-        console.warn(`Se recuperó el tablero desde ${this.statePath}.bak; revisa los cambios recientes.`)
-      }
-    }
   }
 
   snapshot() {
@@ -81,22 +63,6 @@ export class SalonStore {
   }
 
   backup() {return clone(this.state)}
-
-  async persist(state) {
-    const temporary = this.statePath + '.tmp'
-    await writeFile(temporary, JSON.stringify(state, null, 2) + '\n', 'utf8')
-    if (!this.recoveredFromBackup) {
-      try {await copyFile(this.statePath, this.statePath + '.bak')}
-      catch (error) {if (error.code !== 'ENOENT') throw error}
-    }
-    try {await rename(temporary, this.statePath)}
-    catch (error) {
-      if (!['EPERM', 'EACCES'].includes(error.code)) throw error
-      await copyFile(temporary, this.statePath)
-      await rm(temporary, {force: true})
-    }
-    this.recoveredFromBackup = false
-  }
 
   async apply(body) {
     if (!body || typeof body !== 'object' || typeof body.action !== 'string') throw new HttpError(400, 'Acción inválida.')
@@ -175,7 +141,7 @@ export class SalonStore {
       if (nextUndo.length > 30) nextUndo.splice(0, nextUndo.length - 30)
     }
     const nextState = {...this.state, version: this.state.version + 1, workers}
-    await this.persist(nextState)
+    await this.database.saveBoard(nextState, this.state.version)
     this.state = nextState
     this.undo = nextUndo
     const result = this.snapshot()
@@ -205,35 +171,78 @@ function sendJson(response, status, value) {
   response.end(body)
 }
 
+async function readLegacyState(filename, validate, whenMissing) {
+  const read = async path => validate(JSON.parse(await readFile(path, 'utf8')))
+  try {
+    return await read(filename)
+  } catch (error) {
+    try {
+      const recovered = await read(filename + '.bak')
+      console.warn(`Se migrará ${filename}.bak; revisa los cambios recientes.`)
+      return recovered
+    } catch (backupError) {
+      if (error.code === 'ENOENT' && backupError.code === 'ENOENT') return whenMissing()
+      throw new Error(`No se pudo migrar ${filename}: ${error.message}. Copia anterior: ${backupError.message}`)
+    }
+  }
+}
+
+function validateLegacyTickets(state) {
+  if (!state || !Array.isArray(state.tickets) ||
+      !state.tickets.every(line => line && typeof line.id === 'string' && line.id.length > 0) ||
+      new Set(state.tickets.map(line => line.id)).size !== state.tickets.length ||
+      !Number.isSafeInteger(state.nextTicketNumber) || state.nextTicketNumber < 0 ||
+      !state.settings || typeof state.settings !== 'object' || Array.isArray(state.settings)) {
+    throw new Error('Datos de tickets inválidos.')
+  }
+  return state
+}
+
 export async function createSalonServer(options = {}) {
   const publicDirectory = options.publicDirectory || path.join(here, 'htmls')
   const dataDirectory = options.dataDirectory || process.env.SALON_DATA_DIR || path.join(here, 'data')
   const seedPath = options.seedPath || path.join(here, 'initial-team.json')
-  const store = new SalonStore({dataDirectory, seedPath})
-  await store.initialize()
-  const ticketPath = path.join(dataDirectory, 'tickets.json')
-  let ticketState
-  let ticketsRecoveredFromBackup = false
-  try {ticketState = JSON.parse(await readFile(ticketPath, 'utf8'))}
-  catch (error) {
-    if (error.code === 'ENOENT') ticketState = {tickets: [], nextTicketNumber: 0, settings: {}}
-    else {
-      try {ticketState = JSON.parse(await readFile(ticketPath + '.bak', 'utf8'))}
-      catch {throw new Error(`No se pudo leer ${ticketPath}: ${error.message}`)}
-      ticketsRecoveredFromBackup = true
-      console.warn(`Se recuperaron los tickets desde ${ticketPath}.bak; revisa los cambios recientes.`)
+  const engine = options.dbEngine || process.env.SALON_DB_ENGINE || 'mysql'
+  if (!['mysql', 'sqlite'].includes(engine)) throw new Error('SALON_DB_ENGINE debe ser mysql o sqlite.')
+  const database = engine === 'sqlite' ? new SalonDatabase(dataDirectory) :
+    await (await import('./salon-mysql.mjs')).openMySqlDatabase(options.mysqlEnv)
+  const loadSource = async () => {
+    if (engine === 'mysql') {
+      const sqlitePath = path.join(dataDirectory, databaseName)
+      const exists = async file => access(file).then(() => true, error => {
+        if (error.code === 'ENOENT') return false
+        throw error
+      })
+      if (await exists(sqlitePath)) return readSalonDatabase(sqlitePath)
+      if (await exists(path.join(dataDirectory, 'sqlite-initialized'))) {
+        throw new Error('Falta la base SQLite activa. Restaura una copia antes de migrar a MySQL.')
+      }
     }
+    const board = await readLegacyState(path.join(dataDirectory, 'tablero.json'), validateBackup, async () => {
+      const seed = JSON.parse(await readFile(seedPath, 'utf8'))
+      return validateBackup(Array.isArray(seed) ? {format: 'salon-queue', schema: 1, version: 1, workers: seed} : seed)
+    })
+    const tickets = await readLegacyState(path.join(dataDirectory, 'tickets.json'), validateLegacyTickets,
+      () => ({tickets: [], nextTicketNumber: 0, settings: {}}))
+    return {board, tickets}
   }
-  if (!Array.isArray(ticketState.tickets) || !Number.isSafeInteger(ticketState.nextTicketNumber) || !ticketState.settings || typeof ticketState.settings !== 'object') throw new Error(`No se pudo leer ${ticketPath}: datos inválidos.`)
+  let initial
+  try {
+    initial = await database.initialize(loadSource)
+  } catch (error) {
+    await database.close?.()
+    throw error
+  }
+  const store = new SalonStore(database, initial.board)
+  let ticketState = initial.tickets
   const ticketSnapshot = () => clone(ticketState)
-  const backupsDirectory = options.backupsDirectory || (options.dataDirectory ? path.join(dataDirectory, 'backups') : path.join(here, 'backups'))
+  const backupsDirectory = options.backupsDirectory || (options.dataDirectory || process.env.SALON_DATA_DIR ? path.join(dataDirectory, 'backups') : path.join(here, 'backups'))
   const backupIntervalMs = options.backupIntervalMs || 30 * 60 * 1000
   const backupSources = options.backupSources !== false
   let backupInFlight = null
+  let lastBackupAt = null
   const backupNow = () => {
     if (backupInFlight) return backupInFlight
-    const board = store.backup()
-    const tickets = ticketSnapshot()
     backupInFlight = (async () => {
       const root = path.resolve(backupsDirectory)
       const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
@@ -243,13 +252,22 @@ export async function createSalonServer(options = {}) {
       await mkdir(root, {recursive: true})
       await mkdir(staging)
       try {
+        const {board, tickets} = await database.backup(path.join(staging, databaseName))
+        const createdAt = new Date().toISOString()
         await Promise.all([
           writeFile(path.join(staging, 'tablero.json'), JSON.stringify(board, null, 2) + '\n', 'utf8'),
           writeFile(path.join(staging, 'tickets.json'), JSON.stringify(tickets, null, 2) + '\n', 'utf8'),
-          writeFile(path.join(staging, 'manifest.json'), JSON.stringify({format: 'salon-backup', createdAt: new Date().toISOString(), employeeCount: board.workers.length, ticketLineCount: tickets.tickets.length, sourceArchive: backupSources ? 'source.tar.gz' : null}, null, 2) + '\n', 'utf8')
+          writeFile(path.join(staging, 'manifest.json'), JSON.stringify({format: 'salon-backup', database: engine === 'sqlite' ? databaseName : 'mysql', createdAt, employeeCount: board.workers.length, ticketLineCount: tickets.tickets.length, sourceArchive: backupSources ? 'source.tar.gz' : null}, null, 2) + '\n', 'utf8')
         ])
         if (backupSources) {
-          const entries = (await readdir(here)).filter(name => !['.git', 'data', 'backups', 'runtime'].includes(name) && !name.endsWith('.log'))
+          const excluded = new Set(['.git', 'data', 'backups', 'runtime', 'sqlite-initialized', 'node_modules'])
+          for (const directory of [dataDirectory, backupsDirectory]) {
+            const relative = path.relative(here, path.resolve(directory))
+            if (relative && !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..') excluded.add(relative.split(path.sep)[0])
+          }
+          const entries = (await readdir(here)).filter(name =>
+            !excluded.has(name) && !name.startsWith('.env') && !name.endsWith('.log') && !name.startsWith(databaseName) &&
+            !/^(tablero|tickets)\.json(?:\.|$)/.test(name))
           await new Promise((resolve, reject) => {
             const archive = spawn('tar', ['-czf', path.join(staging, 'source.tar.gz'), ...entries.map(name => './' + name)], {cwd: here, windowsHide: true, stdio: 'ignore'})
             archive.on('error', reject)
@@ -257,6 +275,7 @@ export async function createSalonServer(options = {}) {
           })
         }
         await rename(staging, destination)
+        lastBackupAt = createdAt
         return destination
       } catch (error) {
         await rm(staging, {recursive: true, force: true})
@@ -266,22 +285,6 @@ export async function createSalonServer(options = {}) {
     return backupInFlight
   }
   const ticketSettings = new Set(['salon-service-prices-v1', 'salon-custom-services-v1', 'salon-deleted-services-v1', 'salon-color-supplies-v1', 'salon-service-specialties-v1'])
-  const saveTicketState = async next => {
-    const temporary = ticketPath + '.tmp'
-    await writeFile(temporary, JSON.stringify(next, null, 2) + '\n', 'utf8')
-    if (!ticketsRecoveredFromBackup) {
-      try {await copyFile(ticketPath, ticketPath + '.bak')}
-      catch (error) {if (error.code !== 'ENOENT') throw error}
-    }
-    try {await rename(temporary, ticketPath)}
-    catch (error) {
-      if (!['EPERM', 'EACCES'].includes(error.code)) throw error
-      await copyFile(temporary, ticketPath)
-      await rm(temporary, {force: true})
-    }
-    ticketsRecoveredFromBackup = false
-    ticketState = next
-  }
   const updateTickets = async body => {
     if (!body || !['changes', 'migrate', 'set-next-number'].includes(body.action) || !Array.isArray(body.upsert) || body.upsert.length > 500 || !Array.isArray(body.deleteIds) || body.deleteIds.length > 500 || !body.settings || typeof body.settings !== 'object' || Array.isArray(body.settings)) throw new HttpError(400, 'Cambio de tickets inválido.')
     if (body.action === 'set-next-number' && (!Number.isSafeInteger(body.nextTicketNumber) || body.nextTicketNumber < 0 || body.nextTicketNumber > 999_999_999 || body.upsert.length || body.deleteIds.length || Object.keys(body.settings).length)) throw new HttpError(400, 'Número de ticket inválido.')
@@ -364,7 +367,8 @@ export async function createSalonServer(options = {}) {
     }
     for (const key of touched) revisions[key] = (revisions[key] || 0) + 1
     if (body.operationId) next.recentOperations = [...(next.recentOperations || []), body.operationId].slice(-256)
-    await saveTicketState(next)
+    await database.saveTickets(next, ticketState)
+    ticketState = next
     return ticketSnapshot()
   }
   const eventClients = new Set()
@@ -406,7 +410,11 @@ export async function createSalonServer(options = {}) {
   const server = http.createServer(async (request, response) => {
     try {
       const pathname = new URL(request.url, 'http://salon.local').pathname
-      if (request.method === 'GET' && pathname === '/health') return sendJson(response, 200, {ok: true, version: store.state.version, connected_tablets: eventClients.size, server_time: new Date().toISOString()})
+      if (request.method === 'GET' && pathname === '/health') {
+        try {await database.checkConnection?.()}
+        catch {return sendJson(response, 503, {ok: false, error: 'La base de datos no está disponible.'})}
+        return sendJson(response, 200, {ok: true, version: store.state.version, connected_tablets: eventClients.size, server_time: new Date().toISOString(), lastBackupAt})
+      }
       if (request.method === 'GET' && pathname === '/board') return sendJson(response, 200, store.snapshot())
       if (request.method === 'GET' && pathname === '/ticket-state') return sendJson(response, 200, ticketSnapshot())
       if (request.method === 'POST' && pathname === '/ticket-state') {
@@ -430,6 +438,17 @@ export async function createSalonServer(options = {}) {
         return
       }
       if (request.method === 'GET' && pathname === '/backup') return sendJson(response, 200, store.backup())
+      if (request.method === 'POST' && pathname === '/backup') {
+        if (request.headers['sec-fetch-site'] === 'cross-site' ||
+            (request.headers.origin && request.headers.origin !== `http://${request.headers.host}` &&
+             request.headers.origin !== `https://${request.headers.host}`)) {
+          throw new HttpError(403, 'Crea el respaldo desde el propio tablero.')
+        }
+        if (request.headers['content-type'] !== 'application/json') throw new HttpError(415, 'Se requiere una solicitud JSON.')
+        await readBody(request)
+        await backupNow()
+        return sendJson(response, 200, {ok: true, lastBackupAt})
+      }
       if (request.method === 'GET' && pathname === '/events') {
         response.writeHead(200, {'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no'})
         response.write(`event: board\ndata: ${store.state.version}\n\n`)
@@ -448,8 +467,8 @@ export async function createSalonServer(options = {}) {
       }
       if (request.method === 'GET' && routes.has(pathname)) {
         const html = await readFile(path.join(publicDirectory, routes.get(pathname)), 'utf8')
-        const ticketScript = await readFile(path.join(here, 'ticket-storage.js'), 'utf8')
-        const body = Buffer.from(html.replace('  /* Tickets locales compartidos por las cuatro pantallas HTML. */', `</script><script>${ticketScript}</script><script>\n  /* Tickets compartidos por las cuatro pantallas desde el servidor. */`))
+        const [ticketScript, menuScript] = await Promise.all(['ticket-storage.js', 'salon-menu.js'].map(name => readFile(path.join(here, name), 'utf8')))
+        const body = Buffer.from(html.replace('  /* Tickets locales compartidos por las cuatro pantallas HTML. */', `</script><script>${menuScript}\n${ticketScript}</script><script>\n  /* Tickets compartidos por las cuatro pantallas desde el servidor. */`))
         response.writeHead(200, {'content-type': 'text/html; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-store, no-cache, must-revalidate', pragma: 'no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'})
         response.end(body)
         return
@@ -463,10 +482,21 @@ export async function createSalonServer(options = {}) {
   const keepAlive = setInterval(() => {for (const response of eventClients) response.write(': ping\n\n')}, 20_000)
   keepAlive.unref()
   server.on('close', () => clearInterval(keepAlive))
-  await backupNow()
+  try {
+    await backupNow()
+  } catch (error) {
+    clearInterval(keepAlive)
+    await database.close?.()
+    throw error
+  }
   const backupTimer = setInterval(() => {void backupNow().catch(error => console.error('No se pudo crear el respaldo automático:', error))}, backupIntervalMs)
   backupTimer.unref()
-  server.on('close', () => clearInterval(backupTimer))
+  server.on('close', () => {
+    clearInterval(backupTimer)
+    void Promise.resolve(backupInFlight).catch(() => {}).then(() => database.close?.()).catch(error => {
+      console.error('No se pudo cerrar la conexión de base de datos:', error.message)
+    })
+  })
   return {server, store, backupNow, backupsDirectory}
 }
 
@@ -491,7 +521,12 @@ function printAccessLinks(port) {
 
 export async function startSalonServer({host = process.env.HOST || '0.0.0.0', port = Number(process.env.PORT || 8080)} = {}) {
   const {server, store} = await createSalonServer()
-  await new Promise((resolve, reject) => {server.once('error', reject); server.listen(port, host, resolve)})
+  try {
+    await new Promise((resolve, reject) => {server.once('error', reject); server.listen(port, host, resolve)})
+  } catch (error) {
+    server.close()
+    throw error
+  }
   const actualPort = server.address().port
   console.log('\nJOSEPP · Servidor de turnos activo')
   console.log(`Datos: ${store.statePath}`)

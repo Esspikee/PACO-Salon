@@ -21,16 +21,17 @@ El sistema está pensado para la red local del salón. Las tablets y el PC deben
 
 1. Conservar toda la carpeta junta. Abrir las vistas por HTTP para compartir los datos. Para revisar Juan Pablo 2.0 en modo local, ejecutar `PROBAR JUAN PABLO SIN SERVIDOR.bat`.
 2. En Windows, ejecutar una vez `CONFIGURAR FIREWALL (UNA VEZ).bat` con autorización de administrador y comprobar que el Wi-Fi esté marcado como red **Privada**.
-3. Ejecutar `INICIAR SERVIDOR.bat`. El BAT busca `node.exe` en `PATH`, ubicaciones comunes de Windows y `runtime/node.exe`.
-4. Dejar abierta la ventana de comandos del servidor. Para detenerlo, usar `Ctrl+C` en esa ventana.
+3. Instalar el conector con `npm ci --omit=dev`. Copiar `.env.example` a `.env` y completar la conexión a una base MySQL dedicada a este salón.
+4. Ejecutar `INICIAR SERVIDOR.bat`. El BAT usa el runtime portátil si está disponible y lee `.env`.
+5. Dejar abierta la ventana de comandos del servidor. Para detenerlo, usar `Ctrl+C` en esa ventana.
 
 También se puede iniciar desde PowerShell en esta carpeta:
 
 ```powershell
-.\runtime\node.exe server.mjs
+.\runtime\node.exe --env-file-if-exists=.env server.mjs
 ```
 
-`package.json` requiere Node.js **18 o superior** y ofrece `npm start` y `npm test`. No hay dependencias de npm declaradas.
+`package.json` requiere Node.js **24 o superior** y ofrece `npm start` y `npm test`. El conector de base de datos es `mysql2`.
 
 Variables opcionales: `HOST` (por defecto `0.0.0.0`), `PORT` (por defecto `8080`) y `SALON_DATA_DIR` (por defecto `data` dentro del proyecto). El BAT y la regla de firewall están preparados para el puerto 8080; si se cambia, hay que adaptar esas piezas.
 
@@ -51,9 +52,20 @@ http://<IP_DEL_PC>:8080/william
 
 Una **reserva DHCP** para el PC en el router evita que estos favoritos cambien cuando el router se reinicia. `GET /health` permite comprobar que el servidor responde.
 
+## Migrar a MySQL
+
+1. Crea una base MySQL vacía, dedicada al salón. Usa una cuenta con permisos `SELECT`, `INSERT`, `UPDATE`, `DELETE` y, durante la preparación inicial, `CREATE` en esa base. El servidor exige TLS con verificación de identidad para hosts remotos. Usa `SALON_MYSQL_CA_FILE` si el proveedor entrega un certificado CA personalizado.
+2. Detén el servidor anterior y conserva su carpeta de datos y respaldos. Apunta `SALON_DATA_DIR` a la carpeta del salón. Se importa `salon.sqlite` si existe. Para una instalación antigua se pueden importar `tablero.json` y `tickets.json`.
+3. En el primer arranque intencional, configura `SALON_MYSQL_IMPORT=1`. Verifica equipo, historial, próximos números y ajustes antes de atender clientes. Cambia el valor a `0` para los arranques posteriores. La importación respeta una base JOSEPP ya inicializada y conserva los archivos de origen.
+4. Usa una carpeta persistente para `SALON_DATA_DIR` y sus respaldos. Conserva otra copia fuera del equipo o del entorno de alojamiento.
+
+Para mantener temporalmente una instalación en el motor anterior, configura `SALON_DB_ENGINE=sqlite`. Los dos motores mantienen datos separados. Tras el cambio a MySQL, conserva SQLite como copia histórica y usa MySQL para toda la operación del salón. Consulta el [procedimiento de recuperación](ARCHITECTURE.md).
+
 ## Verificación y mantenimiento
 
 Ejecuta `npm test` o `node --test test/server.test.mjs` desde esta carpeta. Para resolver problemas en el PC o las tablets consulta la [guía de instalación](LEEME%20-%20INSTALACION.md). La persistencia y la recuperación de datos se describen en [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Para la prueba de migración a MySQL usa `npm run test:mysql` con `SALON_TEST_MYSQL=1` y las variables de conexión apuntando a una base de prueba vacía y desechable. Opcionalmente, `SALON_MYSQL_RESTORE_DATABASE` identifica una segunda base vacía para probar la restauración con la misma cuenta.
 
 ## Documentación del proyecto
 

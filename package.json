@@ -4,8 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node server.mjs",
-    "test": "node --test test/server.test.mjs"
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "test": "node --test test/server.test.mjs",
+    "test:mysql": "node --test test/mysql.test.mjs"
   },
-  "engines": {"node": ">=18"}
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "mysql2": "^3.26.0"
+  }
 }

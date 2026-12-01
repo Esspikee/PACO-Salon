@@ -2,10 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import os from 'node:os'
-import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises'
+import {copyFile, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises'
 import {fileURLToPath} from 'node:url'
 import {Script, runInNewContext} from 'node:vm'
 import {createSalonServer} from '../server.mjs'
+import {databaseName, readSalonDatabase} from '../salon-database.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
@@ -22,7 +23,7 @@ test('all five standalone views contain valid inline JavaScript', async () => {
 })
 
 async function launch(dataDirectory) {
-  const result = await createSalonServer({dataDirectory, seedPath: path.join(root, 'initial-team.json'), publicDirectory: path.join(root, 'htmls'), backupSources: false})
+  const result = await createSalonServer({dbEngine: 'sqlite', dataDirectory, seedPath: path.join(root, 'initial-team.json'), publicDirectory: path.join(root, 'htmls'), backupSources: false})
   await new Promise((resolve, reject) => {result.server.once('error', reject); result.server.listen(0, '127.0.0.1', resolve)})
   return {...result, url: `http://127.0.0.1:${result.server.address().port}`}
 }
@@ -440,7 +441,7 @@ test('shares actions, rejects stale writes, persists state, and restores with un
   t.after(() => close(running.server))
   const reopened = await (await fetch(running.url + '/board')).json()
   assert.equal(reopened.workers.some(worker => worker.id === person.id), false)
-  const disk = JSON.parse(await readFile(path.join(directory, 'tablero.json'), 'utf8'))
+  const disk = readSalonDatabase(path.join(directory, databaseName)).board
   assert.equal(disk.version, reopened.version)
 })
 
@@ -559,34 +560,100 @@ test('shares open tickets and settings across clients and survives a restart', a
   assert.equal((await deletedGroup.json()).tickets.some(ticket => ticket.ticketGroupId === 'group-1'), false)
 })
 
-test('restores the last valid ticket backup after a damaged data file', async t => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'josepp-recovery-test-'))
-  t.after(() => rm(directory, {recursive: true, force: true}))
+test('imports legacy board and ticket backup once, and restores a complete SQLite snapshot', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'josepp-migration-'))
+  const restoredDirectory = await mkdtemp(path.join(os.tmpdir(), 'josepp-restore-'))
+  t.after(async () => {
+    await rm(directory, {recursive: true, force: true})
+    await rm(restoredDirectory, {recursive: true, force: true})
+  })
+  const board = {format: 'salon-queue', schema: 1, version: 9, workers: [
+    {id: 'ana', name: 'Ana', specialty: 'MANICURISTA', active: true}
+  ]}
+  const line = {id: 'legacy-line', ticketGroupId: 'legacy-group', ticketNumber: 42, ticketStatus: 'open', workerName: 'Ana', serviceName: 'MANICURE', customerName: 'Cliente', amount: 20000}
+  const legacy = {tickets: [line], nextTicketNumber: 43, settings: {'salon-custom-services-v1': '["MANICURE"]'},
+    revisions: {'group:legacy-group': 3}, recentOperations: ['saved-operation']}
+  await writeFile(path.join(directory, 'tablero.json'), JSON.stringify(board))
+  await writeFile(path.join(directory, 'tickets.json'), 'archivo dañado')
+  const previousCopy = path.join(directory, 'tickets.json.bak')
+  await writeFile(previousCopy, JSON.stringify(legacy))
   const first = await launch(directory)
-  const makeLine = (id, groupId) => ({id, ticketGroupId: groupId, ticketStatus: 'open', workerName: 'Ana', serviceName: 'MANICURE', customerName: 'Cliente', amount: 20000})
-  const post = async (url, line) => {
-    const response = await fetch(url + '/ticket-state', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({action: 'changes', upsert: [line], deleteIds: [], settings: {}})})
+  try {
+    const migratedBoard = await (await fetch(first.url + '/board')).json()
+    assert.equal(migratedBoard.version, board.version)
+    assert.deepEqual(migratedBoard.workers, board.workers)
+    assert.deepEqual(await (await fetch(first.url + '/ticket-state')).json(), legacy)
+    const response = await fetch(first.url + '/ticket-state', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({action: 'changes', upsert: [{...line, amount: 30000}], deleteIds: [], settings: {}})
+    })
     assert.equal(response.status, 200)
+  } finally {
+    await close(first.server)
   }
-  await post(first.url, makeLine('line-a', 'group-a'))
-  await post(first.url, makeLine('line-b', 'group-b'))
-  assert.equal(JSON.parse(await readFile(path.join(directory, 'tickets.json.bak'), 'utf8')).tickets.length, 1)
-  await close(first.server)
-  await writeFile(path.join(directory, 'tickets.json'), Buffer.alloc(200))
-  const recovered = await launch(directory)
-  t.after(() => close(recovered.server))
-  const snapshot = await (await fetch(recovered.url + '/ticket-state')).json()
-  assert.deepEqual(snapshot.tickets.map(line => line.id), ['line-a'])
-  await post(recovered.url, makeLine('line-c', 'group-c'))
-  assert.deepEqual(JSON.parse(await readFile(path.join(directory, 'tickets.json'), 'utf8')).tickets.map(line => line.id), ['line-a', 'line-c'])
-  assert.equal(JSON.parse(await readFile(path.join(directory, 'tickets.json.bak'), 'utf8')).tickets.length, 1)
+  assert.equal(await readFile(path.join(directory, 'tickets.json'), 'utf8'), 'archivo dañado')
+  assert.deepEqual(JSON.parse(await readFile(previousCopy, 'utf8')), legacy)
+  const reopened = await launch(directory)
+  try {
+    assert.equal((await (await fetch(reopened.url + '/ticket-state')).json()).tickets[0].amount, 30000)
+  } finally {
+    await close(reopened.server)
+  }
+  const backups = path.join(directory, 'backups')
+  for (const folder of await readdir(backups)) {
+    const snapshot = path.join(backups, folder, databaseName)
+    if (readSalonDatabase(snapshot).tickets.tickets[0].amount === 30000) {
+      await copyFile(snapshot, path.join(restoredDirectory, databaseName))
+      break
+    }
+  }
+  const restored = await launch(restoredDirectory)
+  try {
+    const tickets = await (await fetch(restored.url + '/ticket-state')).json()
+    assert.equal(tickets.tickets[0].amount, 30000)
+    assert.equal(tickets.nextTicketNumber, 43)
+    assert.equal(tickets.revisions['group:legacy-group'], 4)
+    assert.deepEqual(tickets.settings, legacy.settings)
+    assert.equal((await (await fetch(restored.url + '/board')).json()).version, 9)
+  } finally {
+    await close(restored.server)
+  }
+  await rm(path.join(directory, databaseName))
+  await assert.rejects(launch(directory), /Restaura un respaldo de SQLite/)
+})
+
+test('creates a complete manual backup and reports the successful backup time', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'josepp-manual-backup-'))
+  const {server, url} = await launch(directory)
+  t.after(async () => {
+    await close(server)
+    await rm(directory, {recursive: true, force: true})
+  })
+  const options = {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'}
+  const crossSite = await fetch(url + '/backup', {...options, headers: {...options.headers, origin: 'https://other.example'}})
+  assert.equal(crossSite.status, 403)
+  const backup = await fetch(url + '/backup', options)
+  assert.equal(backup.status, 200)
+  const result = await backup.json()
+  assert.equal(result.ok, true)
+  assert.ok(Number.isFinite(Date.parse(result.lastBackupAt)))
+  const health = await (await fetch(url + '/health')).json()
+  assert.equal(health.lastBackupAt, result.lastBackupAt)
+  const root = path.join(directory, 'backups')
+  const copies = await readdir(root)
+  assert.equal(copies.length, 2)
+  for (const folder of copies) {
+    const snapshot = readSalonDatabase(path.join(root, folder, databaseName))
+    assert.ok(snapshot.board.workers.length)
+    assert.deepEqual(snapshot.tickets.tickets, [])
+  }
 })
 
 test('backs up board, tickets, and settings on startup and on schedule', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'josepp-scheduled-backups-'))
   let server, result
   try {
-    result = await createSalonServer({dataDirectory: directory, seedPath: path.join(root, 'initial-team.json'), publicDirectory: path.join(root, 'htmls'), backupIntervalMs: 40})
+    result = await createSalonServer({dbEngine: 'sqlite', dataDirectory: directory, seedPath: path.join(root, 'initial-team.json'), publicDirectory: path.join(root, 'htmls'), backupIntervalMs: 40})
     server = result.server
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
     const backupsDirectory = path.join(directory, 'backups')
@@ -672,7 +739,7 @@ test('the server starts new tickets at the configured paper number and preserves
   const state = await second.json()
   assert.deepEqual(state.tickets.map(ticket => ticket.ticketNumber), [450, 12])
   assert.equal(state.nextTicketNumber, 13)
-  const stored = JSON.parse(await readFile(path.join(directory, 'tickets.json'), 'utf8'))
+  const stored = readSalonDatabase(path.join(directory, databaseName)).tickets
   assert.equal(stored.nextTicketNumber, 13)
 })
 

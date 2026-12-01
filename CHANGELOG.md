@@ -1,5 +1,15 @@
 # Historial de cambios
 
+## Cambios sin publicar
+
+- Usa MySQL como motor predeterminado. Añade importación explícita desde SQLite o JSON y conserva respaldos completos restaurables.
+
+- Añade **Crear respaldo** en Apariencia y un indicador discreto del estado de conexión en el menú.
+
+- Guarda el tablero y los tickets en SQLite. El primer inicio importa los JSON existentes y los respaldos automáticos incluyen una base SQLite restaurable.
+
+- Amplía los recibos de Historial y los distribuye en dos columnas en pantallas de tablet o escritorio. En pantallas estrechas, muestra una columna.
+
 Las entradas corresponden a commits del repositorio y no implican una fecha de instalación en el salón. El historial disponible no tiene etiquetas de versión.
 
 ## 28/11/2026 · `cff2142`

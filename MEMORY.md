@@ -10,4 +10,4 @@
 - Los tickets y ajustes deben probarse con dos clientes HTTP para comprobar sincronización. El modo de prueba de un HTML abierto como archivo sirve para revisar su interfaz y su persistencia local.
 - La lista de responsables de un ticket abierto y el empleado de cada servicio representan cosas distintas. Un ticket antiguo puede guardar solo un responsable.
 - La selección de paleta y modo claro u oscuro se guarda en el navegador del dispositivo. Los ajustes operativos de servicios se sincronizan con el servidor.
-- Mantener juntos tablero y tickets al copiar o restaurar la operación. El botón de exportación del equipo cubre el tablero.
+- Restaurar MySQL importando las dos exportaciones de la misma copia fechada en una base nueva. En SQLite, usar el archivo `salon.sqlite` de la copia. La exportación manual de equipo cubre el tablero.

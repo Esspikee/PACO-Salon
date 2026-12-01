@@ -581,6 +581,30 @@ Error generating stack: `+g.message+`
       body:has(#paper-tickets[data-view="history"]) #paper-tickets-launcher{background:var(--card)}body:has(#paper-tickets[data-view="tickets"]) #paper-tickets-launcher,body:has(#paper-tickets[data-view="history"]) #paper-history-launcher{background:var(--tint)}
       #paper-tickets[data-view="tickets"] .pt-history{display:none}#paper-tickets[data-view="history"] .pt-client,#paper-tickets[data-view="history"] .pt-workbench,#paper-tickets[data-view="history"] .pt-ticket-actions,#paper-tickets[data-view="history"] .pt-open{display:none}
       #paper-tickets .pt-tabs [data-action="open-list"]{display:none}#paper-tickets .pt-open-home{margin-top:18px}#paper-tickets .pt-open-home-head{display:flex;align-items:center;justify-content:space-between;gap:12px}#paper-tickets .pt-open-home-head span{border-radius:999px;padding:3px 9px;background:var(--tint);color:var(--accent);font-size:12px;font-weight:700}
+      #paper-tickets[data-view="history"] .pt-history ul.pt-receipt-strip {
+        display:grid;
+        grid-template-columns:repeat(2,minmax(0,1fr));
+        gap:18px;
+        overflow:visible;
+        scroll-snap-type:none;
+      }
+      #paper-tickets[data-view="history"] .pt-history .pt-receipt {padding:20px 18px 28px}
+      #paper-tickets[data-view="history"] .pt-history .pt-receipt-customer {font-size:30px;font-weight:700}
+      #paper-tickets[data-view="history"] .pt-history .pt-receipt-meta,
+      #paper-tickets[data-view="history"] .pt-history .pt-receipt-meta strong,
+      #paper-tickets[data-view="history"] .pt-history .pt-receipt-status,
+      #paper-tickets[data-view="history"] .pt-history .pt-open-assignee,
+      #paper-tickets[data-view="history"] .pt-history .pt-receipt-check .pt-history-check,
+      #paper-tickets[data-view="history"] .pt-history .pt-receipt-foot {font-size:17px}
+      #paper-tickets[data-view="history"] .pt-history .pt-history-service-card .pt-line-info strong,
+      #paper-tickets[data-view="history"] .pt-history .pt-history-service-card .pt-line-price,
+      #paper-tickets[data-view="history"] .pt-history .pt-receipt-total {font-size:19px}
+      #paper-tickets[data-view="history"] .pt-history .pt-history-service-card .pt-line-info small,
+      #paper-tickets[data-view="history"] .pt-history .pt-history-payment label {font-size:16px}
+      #paper-tickets[data-view="history"] .pt-history .pt-receipt-total strong {font-size:26px}
+      @media(max-width:600px){
+        #paper-tickets[data-view="history"] .pt-history ul.pt-receipt-strip {grid-template-columns:minmax(0,1fr)}
+      }
       #paper-tickets[data-view="history"] .pt-history{margin-top:12px}#paper-tickets[data-view="history"] .pt-history>h2{font:700 30px Georgia,serif;color:var(--text)}
       body:has(#paper-tickets) #paper-history-launcher{left:max(300px,calc(50% - 212px));top:12px}body.ticket-controls-hidden #paper-history-launcher{visibility:hidden;pointer-events:none}
       @media(max-width:700px){#paper-history-launcher{top:62px;left:122px;padding:8px;font-size:12px}}@media(max-width:600px){body:has(#paper-tickets) #paper-history-launcher{left:300px;top:12px}}
@@ -1241,6 +1265,7 @@ Error generating stack: `+g.message+`
     enhanceTicketNumberSetting();
     const appearanceSource = document.querySelector(".salon-app .app-controls .appearance");
     const appearanceSummary = appearanceSource?.querySelector("summary");
+    window.mountSalonMenuTools?.(drawer, appearanceSource?.querySelector(".appearance-panel") || drawerNav);
     const appearanceProxy = drawer.querySelector("[data-drawer-appearance]");
     if (appearanceSummary?.innerHTML) appearanceProxy.innerHTML = appearanceSummary.innerHTML;
     appearanceProxy.addEventListener("click", () => { if (appearanceSource) appearanceSource.open = !appearanceSource.open; });
@@ -1568,7 +1593,7 @@ Error generating stack: `+g.message+`
       const historyGroups = [...historyGroupsMap.values()].filter(ticketGroupVisible).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       const isEntered = (line) => line.enteredAt !== undefined ? Boolean(line.enteredAt) : Boolean(line.exportedAt);
       const isFinalized = (group) => group.lines.every((line) => line.ticketStatus !== "open");
-      const historyList = (ticketGroups, emptyMessage) => ticketGroups.length ? `<ul class="pt-receipt-strip" aria-label="Tickets del historial; desliza horizontalmente">${ticketGroups.map((group) => {
+      const historyList = (ticketGroups, emptyMessage) => ticketGroups.length ? `<ul class="pt-receipt-strip" aria-label="Tickets del historial">${ticketGroups.map((group) => {
         const total = group.lines.reduce((sum, line) => sum + Number(line.amount || 0), 0);
         const finalized = isFinalized(group);
         const entered = finalized && group.lines.every(isEntered);
@@ -1594,7 +1619,7 @@ Error generating stack: `+g.message+`
       const historyMarkup = `<details class="pt-history-section" data-history="pending" ${showPendingTickets ? "open" : ""}><summary>Tickets no ingresados <span>${pendingGroups.length}</span></summary>${historyDayMarkup(pendingGroups, "No hay tickets sin ingresar hoy.", "No hay tickets anteriores sin ingresar.")}</details><details class="pt-history-section" data-history="exported" ${showExportedTickets ? "open" : ""}><summary>Tickets ingresados <span>${exportedGroups.length}</span></summary>${historyDayMarkup(exportedGroups, "No hay tickets ingresados hoy.", "No hay tickets ingresados anteriores.")}</details>`;
       const workerColumns = [["MANICURISTA", "Manicuristas"], ["ESTILISTA", "Estilistas"], ["AUXILIAR", "Auxiliares"]].filter(([specialty]) => !TICKET_WORKER_SPECIALTY || specialty === TICKET_WORKER_SPECIALTY || TICKET_WORKER_SPECIALTY === "ESTILISTA" && specialty === "AUXILIAR").map(([specialty, title]) => `<section class="pt-worker-column"><h3>${title}</h3>${workers.filter((worker) => worker.specialty === specialty).map((worker) => `<button type="button" class="pt-worker-choice ${activeWorker?.code === worker.code ? "selected" : ""}" data-worker="${esc(worker.code)}"><strong>${esc(worker.name)}</strong><small>${worker.specialty === "MANICURISTA" ? "Manicurista" : worker.specialty === "AUXILIAR" ? "Auxiliar" : "Estilista"}</small></button>`).join("") || `<p class="pt-empty">Sin personas disponibles.</p>`}</section>`).join("");
       const services = servicesForSpecialty(activeWorker?.specialty).map((name) => `<button class="pt-service ${name === service ? "selected" : ""}" type="button" data-service="${esc(name)}"><strong>${esc(name)}</strong></button>`).join("");
-      const openList = openGroups.length ? `<ul class="pt-receipt-strip" aria-label="Tickets abiertos; desliza horizontalmente">${openGroups.map((group) => {
+      const openList = openGroups.length ? `<ul class="pt-receipt-strip" aria-label="Tickets abiertos">${openGroups.map((group) => {
         const total = group.lines.reduce((sum, line) => sum + Number(line.amount || 0), 0);
         const dateValue = String(group.lines[0]?.localDate || group.lines[0]?.createdAt || "").slice(0, 10);
         const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateValue);

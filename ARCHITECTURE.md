@@ -17,10 +17,12 @@ Una instalación futura en Windows separaría los archivos del programa de los d
 | `htmls/juan-pablo-2.0.html` | Vista de teléfono de Juan Pablo, vinculada al ID `e69d26e7-d3d7-440e-9117-c71e264a1d70`. |
 | `htmls/william.html` | Vista de teléfono de William, vinculada al ID `63421b4b-e733-4199-b45e-b7f0e24a3dbc`. |
 | `htmls/josepp-watermark.png` | Versión ligera del logo usada como marca de agua detrás de los nombres de empleados. |
-| `data/tablero.json` | Estado real del tablero y del equipo. **Datos de producción.** |
-| `data/tickets.json` | Líneas de tickets, consecutivo y ajustes compartidos. **Datos de producción.** |
+| `salon-mysql.mjs` | Persistencia MySQL con InnoDB, importación transaccional y respaldo consistente. |
+| `salon-database.mjs` | Modo SQLite explícito y lector de bases para migración. |
+| `data/salon.sqlite` | Base anterior que se conserva al migrar, o base activa en modo SQLite. |
+| `data/tablero.json` y `data/tickets.json` | Archivos de la instalación previa que se conservan al migrar. |
 | `backups/` | Copias automáticas del tablero, tickets, ajustes y código del proyecto. **Datos de producción; no se sube a Git.** |
-| `initial-team.json` | Semilla del equipo, usada solo si no existe `data/tablero.json`. |
+| `initial-team.json` | Semilla del equipo, usada en instalaciones nuevas sin datos previos del tablero. |
 | `runtime/node.exe` | Node.js portátil incluido para Windows. |
 | `INICIAR SERVIDOR.bat` | Busca Node.js, inicia el servidor y abre `/main`. |
 | `CONFIGURAR FIREWALL (UNA VEZ).bat`, `configurar-firewall.ps1` | Regla de entrada TCP 8080 para perfil privado y subred local. |
@@ -33,7 +35,7 @@ Los HTML contienen una aplicación compilada y minificada, además de un bloque 
 
 ### Tablero y equipo
 
-`server.mjs` carga `data/tablero.json` al iniciar. Si no existe, crea el estado a partir de `initial-team.json`. El estado contiene `format`, `schema`, `version` y `workers`. Cada trabajador tiene identificador, nombre, especialidad (`MANICURISTA`, `ESTILISTA` o `AUXILIAR`), indicador `active` y, opcionalmente, horario y deshabilitación por el día. Un auxiliar siempre se guarda con `active: false` para que no entre en la fila del Tablero.
+`server.mjs` usa MySQL por defecto. La importación inicial toma el tablero y los tickets de SQLite o del formato anterior en JSON. Una instalación nueva usa `initial-team.json` para el tablero. El estado contiene `format`, `schema`, `version` y `workers`. Cada trabajador tiene identificador, nombre, especialidad (`MANICURISTA`, `ESTILISTA` o `AUXILIAR`), indicador `active` y, opcionalmente, horario y deshabilitación por el día. Un auxiliar siempre se guarda con `active: false` para que no entre en la fila del Tablero.
 
 - `GET /board` entrega el estado y la disponibilidad de **Deshacer**.
 - `POST /actions` aplica cambios de equipo y fila: `save`, `delete`, `disable`, `enable`, `reorder`, `rotate`, `undo` e `import`.
@@ -42,19 +44,23 @@ Los HTML contienen una aplicación compilada y minificada, además de un bloque 
 - `GET /backup` exporta **solo el tablero/equipo**, no los tickets.
 - El historial de Deshacer está en memoria: reiniciar el servidor conserva los datos guardados, pero vacía ese historial.
 
-El servidor escribe el JSON mediante archivo temporal y renombrado (con alternativa para errores de permisos de Windows). Las mutaciones se procesan en secuencia.
+El servidor procesa las mutaciones en secuencia y confirma los cambios después de guardarlos en el motor configurado. El tablero y los metadatos de tickets tienen sus propias tablas. Las líneas se guardan por ID en una tercera tabla y sus campos se conservan como JSON para mantener la compatibilidad. El consecutivo y los cambios de líneas se escriben en la misma transacción. Ejecuta una sola instancia de JOSEPP por base y asigna una base distinta a cada instalación. El motor por sí solo no implementa autenticación ni permisos entre salones.
 
 ### Respaldos automáticos
 
-Al iniciar, el servidor crea una copia inmediata. Mientras siga abierto, crea otra cada **30 minutos** en `backups/<fecha UTC>-<identificador>/`. Cada carpeta contiene `tablero.json` (equipo y fila), `tickets.json` (tickets, consecutivo, servicios, precios y demás ajustes), `manifest.json` y `source.tar.gz` (HTML, servidor, scripts y documentación). El archivo de código excluye `.git`, `data`, `backups`, `runtime` y los archivos de registro. Las copias se conservan hasta que se retiren manualmente.
+Al iniciar, el servidor crea una copia inmediata. Mientras siga abierto, crea otra cada **30 minutos** en `backups/<fecha UTC>-<identificador>/`. Cada carpeta contiene un `manifest.json`, exportaciones `tablero.json` y `tickets.json` de la misma instantánea, y `source.tar.gz` (HTML, servidor, scripts y documentación). MySQL toma una instantánea de solo lectura en InnoDB. En modo SQLite se incluye también `salon.sqlite`. Con `SALON_DATA_DIR`, los respaldos quedan en su subcarpeta `backups`. El archivo de código excluye credenciales en `.env`, datos, copias, dependencias y registros. Las copias se conservan hasta que se retiren manualmente.
 
-Además, antes de reemplazar cada archivo JSON activo, el servidor conserva la versión anterior en `data/tablero.json.bak` o `data/tickets.json.bak`. Si un archivo activo se daña, el servidor intenta cargar esa copia y lo anuncia en la consola. Para restaurar una copia fechada: detener el servidor, copiar `tablero.json` y `tickets.json` de la misma carpeta de respaldo a `data/`, y volver a iniciarlo. Conservar antes los archivos que se van a reemplazar.
+Al migrar desde JSON, el servidor intenta la copia `.bak` si el archivo anterior falta o falla. La importación de tablero y tickets se confirma junta. El archivo `sqlite-initialized` evita que una base desaparecida o vacía reactive los JSON antiguos.
+
+**Restauración en MySQL.** Conserva la base actual. Copia `tablero.json` y `tickets.json` del mismo respaldo fechado a una carpeta temporal sin base SQLite. Apunta una instancia de prueba a esa carpeta y a una base MySQL nueva con `SALON_MYSQL_IMPORT=1`. Verifica equipo, tickets, consecutivo y ajustes antes de cambiar el destino de producción. También se pueden usar las copias nativas del proveedor si el plan contratado las incluye.
+
+**Restauración en SQLite.** Detén el servidor y conserva aparte la base actual y sus archivos asociados. Copia `salon.sqlite` de un respaldo fechado a la carpeta de datos y verifica el estado al arrancar.
 
 El PC puede conservar la copia principal y enviar una segunda copia de cada carpeta fechada completa a un destino separado. Google Drive puede recibirla desde el PC. Una unidad externa o una tablet también pueden guardar una copia si alguien verifica la transferencia periódicamente. En una tablet, conservar los archivos en su gestor de archivos. El almacenamiento del navegador contiene datos de sesión o de prueba y queda fuera del procedimiento de respaldo. Los respaldos contienen datos de clientes, así que el destino debe tener acceso restringido al personal autorizado. El destino y la frecuencia de la segunda copia siguen pendientes.
 
 ### Tickets y ajustes
 
-`data/tickets.json` contiene `tickets` (líneas), `nextTicketNumber` y `settings`. Las líneas del mismo ticket comparten `ticketGroupId` y `ticketNumber`. El servidor asigna el consecutivo del grupo y conserva campos adicionales como `productName`, `supplies`, `paymentMethod`, `enteredAt` y `ticketStatus`. El valor `amount` debe ser un entero entre 0 y 10.000.000 COP.
+La API sigue presentando `tickets` (líneas), `nextTicketNumber` y `settings`. Las líneas del mismo ticket comparten `ticketGroupId` y `ticketNumber`. El servidor asigna el consecutivo del grupo y conserva campos adicionales como `productName`, `supplies`, `paymentMethod`, `enteredAt` y `ticketStatus`. El valor `amount` debe ser un entero entre 0 y 10.000.000 COP.
 
 - `GET /ticket-state` entrega tickets, consecutivo y ajustes.
 - `POST /ticket-state` acepta cambios (`"changes"`), migración (`"migrate"`) y configuración del próximo número (`"set-next-number"`, con `nextTicketNumber`). Las operaciones se serializan.
@@ -77,7 +83,7 @@ Las claves de ajustes sincronizadas incluyen:
 
 Dentro de `salon-service-specialties-v1` también se guardan `__requiresSupplies` (si cada servicio pide insumos), `__serviceOrder` (orden de servicios), `__workerOrder` (orden de empleados dentro de Tickets) y `__boardIdleSeconds` (tiempo antes de volver a Tablero). El adaptador expone además `salon-service-requires-supplies-v1` como alias respaldado por `__requiresSupplies`. **Preservar estas propiedades** al editar los ajustes; no reemplazar todo el objeto con un mapa que solo contenga especialidades.
 
-**Copia de seguridad completa:** conservar juntos `data/tablero.json` y `data/tickets.json`. La función de exportación del equipo y `GET /backup` no sustituyen una copia de `tickets.json`. No modificar los JSON a mano mientras el servidor esté activo.
+**Copia de seguridad completa:** conserva la carpeta fechada con ambos JSON y el manifiesto. En modo SQLite conserva también `salon.sqlite`. La exportación de equipo y `GET /backup` solo incluyen el tablero.
 
 ## API resumida
 
@@ -88,6 +94,7 @@ Dentro de `salon-service-specialties-v1` también se guardan `__requiresSupplies
 | `POST /actions` | Acciones del tablero con control de versión. |
 | `GET /events` | Eventos SSE del tablero. |
 | `GET /backup` | Copia del tablero/equipo. |
+| `POST /backup` | Crea un respaldo completo bajo demanda desde **Apariencia → Crear respaldo**. La copia se guarda en el PC servidor. |
 | `GET /ticket-state` | Tickets y ajustes compartidos. |
 | `POST /ticket-state` | Cambios, migración y configuración del próximo número de ticket. |
 | `GET /ticket-storage.js` | Adaptador de sincronización del navegador. |

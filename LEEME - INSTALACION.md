@@ -7,7 +7,7 @@ Esta carpeta contiene el servidor y cuatro vistas generales y dos vistas persona
 1. Mantén esta carpeta en un lugar fijo del PC. No ejecutes solamente los HTML: ahora deben abrirse a través del servidor.
 2. Ejecuta **CONFIGURAR FIREWALL (UNA VEZ).bat**. Windows pedirá permiso de administrador. La regla permite el puerto 8080 únicamente desde la red privada local.
 3. Comprueba que Windows identifica el Wi‑Fi del salón como una red **Privada**, no Pública.
-4. Ejecuta **INICIAR SERVIDOR.bat**. Se abrirá el panel principal en el navegador y la ventana negra mostrará las direcciones para las tablets.
+4. Instala las dependencias con `npm ci --omit=dev` y configura la conexión MySQL según la [guía de migración](README.md#migrar-a-mysql). Luego ejecuta **INICIAR SERVIDOR.bat**. La ventana del servidor muestra las direcciones para las tablets.
 5. Mantén abierta la ventana del servidor durante la jornada. El PC no debe entrar en suspensión.
 
 La carpeta incluye un runtime portátil de Node.js en `runtime/node.exe`, por lo que no depende de la instalación ni del `PATH` de Windows. Si el PC también tiene una instalación normal de Node.js, el archivo de inicio puede utilizarla automáticamente.
@@ -46,7 +46,7 @@ Haz esta importación una sola vez. Desde ese momento los cambios se guardan cen
 
 ## Datos y copias de seguridad
 
-El equipo y el tablero se guardan en `data/tablero.json`; los tickets y sus ajustes se guardan en `data/tickets.json`. Ambos archivos se crean automáticamente. No los edites mientras el servidor esté abierto. **Exportar copia** desde Equipo y ajustes cubre el tablero/equipo; para una copia completa conserva también `data/tickets.json`.
+El servidor usa MySQL de forma predeterminada. Conserva la carpeta de datos anterior para migrar desde SQLite o JSON siguiendo el README. **Exportar copia** desde Equipo y ajustes cubre el tablero. Para una copia completa conserva el respaldo fechado con tablero, tickets y manifiesto. Consulta el [procedimiento de recuperación](ARCHITECTURE.md#respaldos-automáticos).
 
 En las filas, un toque corto sobre una tarjeta envía a la persona al final. Para colocarla en una posición específica, mantén presionada la tarjeta y arrástrala dentro de su columna.
 
@@ -67,4 +67,4 @@ La función **Deshacer** revierte la última acción compartida mientras el serv
 - `htmls/manicuristas.html`: vista de manicuristas.
 - `htmls/estilistas.html`: vista de estilistas.
 - `ticket-storage.js`: sincronización de tickets y ajustes con el servidor.
-- `initial-team.json`: equipo usado solamente durante el primer inicio si aún no existe `data/tablero.json`.
+- `initial-team.json`: equipo inicial para una instalación sin tablero previo.
