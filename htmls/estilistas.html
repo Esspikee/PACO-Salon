@@ -403,6 +403,8 @@ Error generating stack: `+g.message+`
     let activeWorker = null;
     let showPendingTickets = true;
     let showExportedTickets = true;
+    let showPastHistoryTickets = true;
+    let selectedPastDate = "";
     let showOpenHistoryTickets = true;
     let openTicketId = "";
     let selectedTicketService = "";
@@ -605,6 +607,17 @@ Error generating stack: `+g.message+`
       @media(max-width:600px){
         #paper-tickets[data-view="history"] .pt-history ul.pt-receipt-strip {grid-template-columns:minmax(0,1fr)}
       }
+      #paper-tickets .pt-past-filter{display:flex;align-items:center;gap:12px;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+      #paper-tickets .pt-past-filter label{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700}
+      #paper-tickets .pt-past-filter input{min-height:44px;max-width:180px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--canvas);color:var(--text);font:600 15px Inter,Segoe UI,Arial,sans-serif}
+      #paper-tickets[data-view="history"] .pt-history-section[data-history="past"] ul.pt-receipt-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;overflow:visible}
+      #paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-history-ticket{width:auto;min-width:0;max-width:none}
+      #paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-receipt{min-height:0;padding:12px 11px 14px}
+      #paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-receipt-customer{font-size:19px}
+      #paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-receipt-meta,#paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-receipt-meta strong,#paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-receipt-status,#paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-receipt-check .pt-history-check,#paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-receipt-foot{font-size:12px}
+      #paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-history-service-card .pt-line-info strong,#paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-history-service-card .pt-line-price,#paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-receipt-total{font-size:13px}
+      #paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-history-service-card .pt-line-info small,#paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-history-payment label{font-size:12px}
+      #paper-tickets[data-view="history"] .pt-history-section[data-history="past"] .pt-receipt-total strong{font-size:18px}
       #paper-tickets[data-view="history"] .pt-history{margin-top:12px}#paper-tickets[data-view="history"] .pt-history>h2{font:700 30px Georgia,serif;color:var(--text)}
       body:has(#paper-tickets) #paper-history-launcher{left:max(300px,calc(50% - 212px));top:12px}body.ticket-controls-hidden #paper-history-launcher{visibility:hidden;pointer-events:none}
       @media(max-width:700px){#paper-history-launcher{top:62px;left:122px;padding:8px;font-size:12px}}@media(max-width:600px){body:has(#paper-tickets) #paper-history-launcher{left:300px;top:12px}}
@@ -1190,11 +1203,13 @@ Error generating stack: `+g.message+`
       proxy.addEventListener("click", () => runDrawerMenuAction(label));
       drawerNav.append(proxy);
     });
-    const IDLE_BOARD_SECONDS_KEY = "__boardIdleSeconds";
+    const DEVICE_IDLE_BOARD_SECONDS_KEY = "paco-board-idle-seconds-v1";
     const IDLE_BOARD_OPTIONS = [15, 30, 45, 60, 120, 300];
     const idleBoardSeconds = () => {
-      const saved = Number(getServiceSpecialties()[IDLE_BOARD_SECONDS_KEY]);
-      return IDLE_BOARD_OPTIONS.includes(saved) ? saved : 30;
+      try {
+        const saved = Number(window.localStorage.getItem(DEVICE_IDLE_BOARD_SECONDS_KEY));
+        return IDLE_BOARD_OPTIONS.includes(saved) ? saved : 30;
+      } catch { return 30; }
     };
     function enhanceIdleSetting() {
       const panel = document.querySelector(".salon-app .app-controls .appearance-panel");
@@ -1203,19 +1218,15 @@ Error generating stack: `+g.message+`
       if (!select) {
         const label = document.createElement("label");
         label.className = "idle-board-setting";
-        label.innerHTML = '<span>Volver al tablero tras inactividad</span><select data-idle-board-seconds aria-label="Tiempo para volver al tablero"><option value="15">15 segundos</option><option value="30">30 segundos</option><option value="45">45 segundos</option><option value="60">1 minuto</option><option value="120">2 minutos</option><option value="300">5 minutos</option></select><small>Se sincroniza en todas las tablets.</small>';
+        label.innerHTML = '<span>Volver al tablero tras inactividad</span><select data-idle-board-seconds aria-label="Tiempo para volver al tablero"><option value="15">15 segundos</option><option value="30">30 segundos</option><option value="45">45 segundos</option><option value="60">1 minuto</option><option value="120">2 minutos</option><option value="300">5 minutos</option></select><small>Se guarda solo en este dispositivo.</small>';
         panel.append(label);
         select = label.querySelector("select");
-        select.addEventListener("change", async () => {
+        select.addEventListener("change", () => {
           const seconds = Number(select.value);
           if (!IDLE_BOARD_OPTIONS.includes(seconds)) return;
-          select.disabled = true;
           try {
-            await localStorage.ready;
-            const confirmed = await localStorage.setItem(SERVICE_SPECIALTIES_KEY, JSON.stringify({ ...getServiceSpecialties(), [IDLE_BOARD_SECONDS_KEY]: seconds }));
-            if (confirmed === false) select.value = String(idleBoardSeconds());
+            window.localStorage.setItem(DEVICE_IDLE_BOARD_SECONDS_KEY, String(seconds));
           } catch (error) { alert("No se pudo guardar el tiempo de inactividad: " + error.message); select.value = String(idleBoardSeconds()); }
-          finally { select.disabled = false; }
         });
       }
       if (document.activeElement !== select && !select.disabled) select.value = String(idleBoardSeconds());
@@ -1611,12 +1622,16 @@ Error generating stack: `+g.message+`
       const exportedGroups = finalizedGroups.filter((group) => group.lines.every(isEntered));
       const today = localDate();
       root.dataset.historyDate = today;
+      const enteredTodayGroups = exportedGroups.filter((group) => receiptDate(group) === today);
+      const pastGroups = exportedGroups.filter((group) => receiptDate(group) !== today);
+      if (!selectedPastDate) selectedPastDate = pastGroups.map(receiptDate).filter(Boolean).sort().at(-1) || "";
+      const selectedPastGroups = pastGroups.filter((group) => receiptDate(group) === selectedPastDate);
       const historyDayMarkup = (groups, emptyToday, emptyOlder) => {
         const todayGroups = groups.filter((group) => receiptDate(group) === today);
         const olderGroups = groups.filter((group) => receiptDate(group) !== today);
         return `<div class="pt-history-day"><h3>Hoy <span>${todayGroups.length}</span></h3>${historyList(todayGroups, emptyToday)}</div>${olderGroups.length ? `<div class="pt-history-day"><h3>Anteriores <span>${olderGroups.length}</span></h3>${historyList(olderGroups, emptyOlder)}</div>` : ""}`;
       };
-      const historyMarkup = `<details class="pt-history-section" data-history="pending" ${showPendingTickets ? "open" : ""}><summary>Tickets no ingresados <span>${pendingGroups.length}</span></summary>${historyDayMarkup(pendingGroups, "No hay tickets sin ingresar hoy.", "No hay tickets anteriores sin ingresar.")}</details><details class="pt-history-section" data-history="exported" ${showExportedTickets ? "open" : ""}><summary>Tickets ingresados <span>${exportedGroups.length}</span></summary>${historyDayMarkup(exportedGroups, "No hay tickets ingresados hoy.", "No hay tickets ingresados anteriores.")}</details>`;
+      const historyMarkup = `<details class="pt-history-section" data-history="pending" ${showPendingTickets ? "open" : ""}><summary>Tickets no ingresados <span>${pendingGroups.length}</span></summary>${historyDayMarkup(pendingGroups, "No hay tickets sin ingresar hoy.", "No hay tickets anteriores sin ingresar.")}</details><details class="pt-history-section" data-history="exported" ${showExportedTickets ? "open" : ""}><summary>Tickets ingresados hoy <span>${enteredTodayGroups.length}</span></summary>${historyList(enteredTodayGroups, "No hay tickets ingresados hoy.")}</details><details class="pt-history-section" data-history="past" ${showPastHistoryTickets ? "open" : ""}><summary>Tickets pasados <span>${pastGroups.length}</span></summary><div class="pt-past-filter"><label>Fecha <input type="date" data-past-ticket-date aria-label="Filtrar tickets pasados por fecha" max="${today}" value="${esc(selectedPastDate)}"></label></div>${historyList(selectedPastGroups, "No hay tickets ingresados en esta fecha.")}</details>`;
       const workerColumns = [["MANICURISTA", "Manicuristas"], ["ESTILISTA", "Estilistas"], ["AUXILIAR", "Auxiliares"]].filter(([specialty]) => !TICKET_WORKER_SPECIALTY || specialty === TICKET_WORKER_SPECIALTY || TICKET_WORKER_SPECIALTY === "ESTILISTA" && specialty === "AUXILIAR").map(([specialty, title]) => `<section class="pt-worker-column"><h3>${title}</h3>${workers.filter((worker) => worker.specialty === specialty).map((worker) => `<button type="button" class="pt-worker-choice ${activeWorker?.code === worker.code ? "selected" : ""}" data-worker="${esc(worker.code)}"><strong>${esc(worker.name)}</strong><small>${worker.specialty === "MANICURISTA" ? "Manicurista" : worker.specialty === "AUXILIAR" ? "Auxiliar" : "Estilista"}</small></button>`).join("") || `<p class="pt-empty">Sin personas disponibles.</p>`}</section>`).join("");
       const services = servicesForSpecialty(activeWorker?.specialty).map((name) => `<button class="pt-service ${name === service ? "selected" : ""}" type="button" data-service="${esc(name)}"><strong>${esc(name)}</strong></button>`).join("");
       const openList = openGroups.length ? `<ul class="pt-receipt-strip" aria-label="Tickets abiertos">${openGroups.map((group) => {
@@ -1641,7 +1656,8 @@ Error generating stack: `+g.message+`
       });
       content.querySelectorAll(".pt-open-assignee-window").forEach((viewport) => root.openAssigneeObserver.observe(viewport));
       content.querySelectorAll("[data-history]").forEach((section) => { const list = section.querySelector("ul.pt-receipt-strip"); if (list) list.scrollLeft = historyScroll[section.dataset.history] || 0; });
-      content.querySelectorAll("[data-history]").forEach((section) => section.addEventListener("toggle", () => { if (section.dataset.history === "open") showOpenHistoryTickets = section.open; else if (section.dataset.history === "pending") showPendingTickets = section.open; else if (section.dataset.history === "exported") showExportedTickets = section.open; }));
+      content.querySelectorAll("[data-history]").forEach((section) => section.addEventListener("toggle", () => { if (section.dataset.history === "open") showOpenHistoryTickets = section.open; else if (section.dataset.history === "pending") showPendingTickets = section.open; else if (section.dataset.history === "exported") showExportedTickets = section.open; else if (section.dataset.history === "past") showPastHistoryTickets = section.open; }));
+      content.querySelector("[data-past-ticket-date]")?.addEventListener("change", (event) => { selectedPastDate = event.target.value; showPastHistoryTickets = true; renderTickets(root); });
       content.querySelectorAll("[data-payment-group]").forEach((radio) => radio.addEventListener("change", () => {
         const id = radio.dataset.paymentGroup;
         const tickets = getTickets();

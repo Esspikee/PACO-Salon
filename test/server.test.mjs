@@ -150,7 +150,8 @@ test('serves the four views with server connectivity enabled', async t => {
     assert.match(html, /const finalizedGroups = historyGroups\.filter\(isFinalized\)/)
     assert.match(html, /const pendingGroups = finalizedGroups\.filter\(\(group\) => !group\.lines\.every\(isEntered\)\)/)
     assert.match(html, /<summary>Tickets no ingresados <span>\$\{pendingGroups\.length\}<\/span>/)
-    assert.match(html, /<summary>Tickets ingresados <span>\$\{exportedGroups\.length\}<\/span>/)
+    assert.match(html, /<summary>Tickets ingresados hoy <span>\$\{enteredTodayGroups\.length\}<\/span>/)
+    assert.match(html, /<summary>Tickets pasados <span>\$\{pastGroups\.length\}<\/span>/)
     if (route === '/main') {
       assert.match(html, /const historyOpenMarkup = `<details class="pt-history-section" data-history="open"/)
       assert.match(html, /<summary>Tickets abiertos <span>\$\{openGroups\.length\}<\/span><\/summary>\$\{openList\}/)
@@ -284,7 +285,7 @@ test('finalized history groups tickets by their closing date', async () => {
   const today = new Date('2026-11-20T05:00:00Z')
   const yesterday = new Date(today.getTime() - 1)
   const dateKey = date => date === today ? '2026-11-20' : '2026-11-19'
-  for (const view of ['main', 'auxiliar', 'manicuristas', 'estilistas', 'juan-pablo-2.0']) {
+  for (const view of ['main', 'auxiliar', 'manicuristas', 'estilistas', 'juan-pablo-2.0', 'william']) {
     const html = await readFile(path.join(root, 'htmls', `${view}.html`), 'utf8')
     const start = html.indexOf('      const finalizedGroups = historyGroups.filter(isFinalized);')
     const end = html.indexOf('      const workerColumns =', start)
@@ -294,6 +295,7 @@ test('finalized history groups tickets by their closing date', async () => {
         {id: 'closed-today', lines: [{ticketStatus: 'finalized', closedAt: today.toISOString(), localDate: dateKey(yesterday)}]},
         {id: 'closed-yesterday', lines: [{ticketStatus: 'finalized', closedAt: yesterday.toISOString(), localDate: dateKey(today)}]},
         {id: 'entered-today', lines: [{ticketStatus: 'finalized', closedAt: today.toISOString(), enteredAt: today.toISOString()}]},
+        {id: 'entered-yesterday', lines: [{ticketStatus: 'finalized', closedAt: yesterday.toISOString(), enteredAt: today.toISOString()}]},
         {id: 'still-open', lines: [{ticketStatus: 'open', localDate: dateKey(today)}]}
       ],
       isFinalized: group => group.lines.every(line => line.ticketStatus !== 'open'),
@@ -301,14 +303,15 @@ test('finalized history groups tickets by their closing date', async () => {
       root: {dataset: {}},
       Date: class extends Date {constructor(...args) {super(...(args.length ? args : [today.getTime()]))}},
       historyList: groups => groups.map(group => group.id).join(','),
-      showPendingTickets: true, showExportedTickets: true
+      showPendingTickets: true, showExportedTickets: true, showPastHistoryTickets: true, selectedPastDate: '', esc: value => String(value)
     }
     const calendar = html.slice(html.indexOf('    const salonCalendar ='), html.indexOf('    const ticketId ='))
-    runInNewContext(calendar + html.slice(start, end) + '\nglobalThis.pending = pendingGroups; globalThis.entered = exportedGroups; globalThis.markup = historyMarkup;', context)
+    runInNewContext(calendar + html.slice(start, end) + '\nglobalThis.pending = pendingGroups; globalThis.entered = exportedGroups; globalThis.past = pastGroups; globalThis.markup = historyMarkup;', context)
     assert.deepEqual(Array.from(context.pending, group => group.id), ['closed-today', 'closed-yesterday'], view)
-    assert.deepEqual(Array.from(context.entered, group => group.id), ['entered-today'], view)
+    assert.deepEqual(Array.from(context.entered, group => group.id), ['entered-today', 'entered-yesterday'], view)
+    assert.deepEqual(Array.from(context.past, group => group.id), ['entered-yesterday'], view)
     assert.match(context.markup, /Tickets no ingresados[\s\S]*Hoy[\s\S]*closed-today[\s\S]*Anteriores[\s\S]*closed-yesterday/)
-    assert.match(context.markup, /Tickets ingresados[\s\S]*entered-today/)
+    assert.match(context.markup, /Tickets ingresados hoy[\s\S]*entered-today[\s\S]*Tickets pasados[\s\S]*type="date"[\s\S]*entered-yesterday/)
   }
 })
 
@@ -1809,16 +1812,16 @@ test('rapid ticket and history taps create only the most recently requested scre
   }
 })
 
-test('inactive non-board views return to Tablero after the selected time, defaulting to 30 seconds', async () => {
+test('each tablet keeps its own idle time and Auxiliar never returns automatically', async () => {
   const html = await readFile(path.join(root, 'htmls', 'main.html'), 'utf8')
-  const settingStart = html.indexOf('    const IDLE_BOARD_SECONDS_KEY =')
+  const settingStart = html.indexOf('    const DEVICE_IDLE_BOARD_SECONDS_KEY =')
   const settingEnd = html.indexOf('    const appearanceSource =', settingStart)
   const timerStart = html.indexOf('    let lastNonBoardInteraction =', settingEnd)
   const timerEnd = html.indexOf('    function syncTicketAppearance', timerStart)
   assert.ok(settingStart > 0 && settingEnd > settingStart && timerStart > settingEnd && timerEnd > timerStart)
   let now = 0
   let nonBoard = false
-  let selectedSeconds = null
+  const deviceStore = new Map()
   let ticks
   let boardClicks = 0
   const handlers = new Map()
@@ -1826,7 +1829,7 @@ test('inactive non-board views return to Tablero after the selected time, defaul
     Date: {now: () => now},
     style: {textContent: ''},
     localStorage: {ready: Promise.resolve(), setItem: async () => true},
-    getServiceSpecialties: () => ({__boardIdleSeconds: selectedSeconds}),
+    window: {localStorage: {getItem: key => deviceStore.get(key) ?? null, setItem: (key, value) => deviceStore.set(key, value)}},
     document: {
       querySelector: selector => {
         if (selector === '.salon-app .app-controls .appearance-panel') return null
@@ -1841,6 +1844,7 @@ test('inactive non-board views return to Tablero after the selected time, defaul
   }
   runInNewContext(html.slice(settingStart, settingEnd) + '\nglobalThis.readIdleSeconds = idleBoardSeconds;', context)
   assert.equal(context.readIdleSeconds(), 30)
+  assert.match(html.slice(settingStart, settingEnd), /window\.localStorage\.setItem\(DEVICE_IDLE_BOARD_SECONDS_KEY/)
   runInNewContext(html.slice(timerStart, timerEnd), {...context, idleBoardSeconds: context.readIdleSeconds})
   now = 200000
   ticks()
@@ -1858,8 +1862,11 @@ test('inactive non-board views return to Tablero after the selected time, defaul
   ticks()
   assert.equal(boardClicks, 1)
   ticks()
-  selectedSeconds = '60'
+  deviceStore.set('paco-board-idle-seconds-v1', '60')
   assert.equal(context.readIdleSeconds(), 60)
+  const otherDevice = {...context, window: {localStorage: {getItem: () => null}}}
+  runInNewContext(html.slice(settingStart, settingEnd) + '\nglobalThis.readIdleSeconds = idleBoardSeconds;', otherDevice)
+  assert.equal(otherDevice.readIdleSeconds(), 30)
   nonBoard = true
   ticks()
   now += 59000
@@ -1868,9 +1875,15 @@ test('inactive non-board views return to Tablero after the selected time, defaul
   now += 1000
   ticks()
   assert.equal(boardClicks, 2)
-  for (const view of ['main', 'auxiliar', 'manicuristas', 'estilistas']) {
+  for (const view of ['main', 'manicuristas', 'estilistas']) {
     const page = await readFile(path.join(root, 'htmls', `${view}.html`), 'utf8')
     assert.match(page, /data-idle-board-seconds aria-label="Tiempo para volver al tablero"/, view)
     assert.match(page, /Date\.now\(\) - lastNonBoardInteraction >= idleBoardSeconds\(\) \* 1000/, view)
+    assert.match(page, /Se guarda solo en este dispositivo/, view)
+  }
+  for (const view of ['auxiliar', 'juan-pablo-2.0', 'william']) {
+    const page = await readFile(path.join(root, 'htmls', `${view}.html`), 'utf8')
+    assert.doesNotMatch(page, /data-idle-board-seconds aria-label="Tiempo para volver al tablero"/, view)
+    assert.doesNotMatch(page, /let lastNonBoardInteraction = Date\.now\(\)/, view)
   }
 })

@@ -2,6 +2,10 @@
 
 ## Cambios sin publicar
 
+- Separa los tickets ingresados de días anteriores en **Tickets pasados**, con filtro de fecha y recibos compactos en todas las vistas. Los tickets no ingresados siguen visibles hasta que se registren.
+
+- Guarda el tiempo de regreso a Tablero por tablet y desactiva ese regreso en Auxiliar y las vistas personales.
+
 - Usa MySQL como motor predeterminado. Añade importación explícita desde SQLite o JSON y conserva respaldos completos restaurables.
 
 - Añade **Crear respaldo** en Apariencia y un indicador discreto del estado de conexión en el menú.
