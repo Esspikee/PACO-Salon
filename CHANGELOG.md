@@ -2,6 +2,10 @@
 
 ## Cambios sin publicar
 
+- Rediseña Historial en Main y Auxiliar con recibos para Hoy y Ayer y una tabla filtrable para Histórico.
+
+## Cambios sin publicar
+
 - Separa los tickets ingresados de días anteriores en **Tickets pasados**, con filtro de fecha y recibos compactos en todas las vistas. Los tickets no ingresados siguen visibles hasta que se registren.
 
 - Guarda el tiempo de regreso a Tablero por tablet y desactiva ese regreso en Auxiliar y las vistas personales.

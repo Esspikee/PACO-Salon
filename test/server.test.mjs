@@ -147,18 +147,19 @@ test('serves the four views with server connectivity enabled', async t => {
     assert.match(html, /class="pt-open pt-open-home"/)
     assert.match(html, /workers\.find\(\(worker\) => worker\.code === assigneeCode\) \|\| \[\.\.\.\(group\?\.lines \|\| \[\]\)\]\.reverse\(\)/)
     assert.match(html, /renderTickets\(root\);\s+root\.scrollTop = 0;/)
-    assert.match(html, /const finalizedGroups = historyGroups\.filter\(isFinalized\)/)
-    assert.match(html, /const pendingGroups = finalizedGroups\.filter\(\(group\) => !group\.lines\.every\(isEntered\)\)/)
-    assert.match(html, /<summary>Tickets no ingresados <span>\$\{pendingGroups\.length\}<\/span>/)
-    assert.match(html, /<summary>Tickets ingresados hoy <span>\$\{enteredTodayGroups\.length\}<\/span>/)
-    assert.match(html, /<summary>Tickets pasados <span>\$\{pastGroups\.length\}<\/span>/)
-    if (route === '/main') {
-      assert.match(html, /const historyOpenMarkup = `<details class="pt-history-section" data-history="open"/)
-      assert.match(html, /<summary>Tickets abiertos <span>\$\{openGroups\.length\}<\/span><\/summary>\$\{openList\}/)
-      assert.match(html, /<h2>Historial de tickets<\/h2>\$\{historyOpenMarkup\}\$\{historyMarkup\}/)
+    if (['/main', '/auxiliar'].includes(route)) {
+      assert.match(html, /historyTabs = \[\["today", "Hoy"\], \["yesterday", "Ayer"\], \["archive", "Histórico"\]\]/)
+      assert.match(html, /historyStatuses = \[\["open", "Tickets abiertos"\], \["pending", "Tickets no ingresados"\], \["exported", "Tickets ingresados"\]\]/)
+      assert.match(html, /const groups = historyGroups\.filter\(group => receiptDate\(group\) === day\)/)
+      assert.match(html, /<table aria-label="Tickets históricos">/)
+      assert.match(html, /historySectionOpen\[renderedHistoryTab\]\[section.dataset.history\] = section.open/)
+    } else {
+      assert.match(html, /const finalizedGroups = historyGroups\.filter\(isFinalized\)/)
+      assert.match(html, /const pendingGroups = finalizedGroups\.filter\(\(group\) => !group\.lines\.every\(isEntered\)\)/)
+      assert.match(html, /<summary>Tickets no ingresados <span>\$\{pendingGroups\.length\}<\/span>/)
+      assert.match(html, /<summary>Tickets ingresados hoy <span>\$\{enteredTodayGroups\.length\}<\/span>/)
+      assert.match(html, /<summary>Tickets pasados <span>\$\{pastGroups\.length\}<\/span>/)
     }
-    assert.match(html, /section\.dataset\.history === "pending"\) showPendingTickets = section\.open/)
-    assert.match(html, /section\.dataset\.history === "exported"\) showExportedTickets = section\.open/)
     assert.match(html, /openTickets\("history"\)/)
     assert.match(html, /#paper-tickets \.pt-ticket-actions\{display:grid;grid-template-columns:auto auto minmax\(0,1fr\) auto auto/)
     assert.match(html, /\.app-controls \.undo-button,\.salon-app \.app-controls \.menu,\.salon-app \.app-controls \.appearance>summary,body>\.fullscreen-button\{display:none!important\}/)
@@ -281,11 +282,36 @@ test('Tickets tab asks for a customer name only for a blank new ticket', async (
   }
 })
 
+test('Main and Auxiliar archive filters use full totals and match employee, specialty and service on one line', async () => {
+  for (const view of ['main', 'auxiliar']) {
+    const html = await readFile(path.join(root, 'htmls', `${view}.html`), 'utf8')
+    const start = html.indexOf('    function historyRows(')
+    const end = html.indexOf('    let openTicketId', start)
+    assert.ok(start > 0 && end > start, view)
+    const line = (workerCode, workerSpecialty, serviceName, amount) => ({workerCode, workerSpecialty, serviceName, amount})
+    const groups = [
+      {id: 'combined', date: '2026-12-02', lines: [
+        line('A', 'ESTILISTA', 'CORTE', 30000), line('B', 'MANICURISTA', 'COLOR', 20000)
+      ]},
+      {id: 'previous', date: '2026-12-01', lines: [line('B', 'MANICURISTA', 'COLOR', 50000)]}
+    ]
+    const context = {groups, receiptDate: group => group.date,
+      ticketLineSpecialty: item => item.workerSpecialty, priceNumber: Number}
+    runInNewContext(html.slice(start, end) + '\nglobalThis.rows = historyRows(groups, () => "open");' +
+      '\nglobalThis.filtered = filterHistoryRows;', context)
+    const ids = filters => Array.from(context.filtered(context.rows, filters), row => row.group.id)
+    assert.deepEqual(ids({worker: 'A', service: 'COLOR'}), [], view)
+    assert.deepEqual(ids({worker: 'B', specialty: 'MANICURISTA', service: 'COLOR',
+      from: '2026-12-02', to: '2026-12-02', min: '50000', max: '50000'}), ['combined'], view)
+    assert.deepEqual(ids({to: '2026-12-01'}), ['previous'], view)
+  }
+})
+
 test('finalized history groups tickets by their closing date', async () => {
   const today = new Date('2026-11-20T05:00:00Z')
   const yesterday = new Date(today.getTime() - 1)
   const dateKey = date => date === today ? '2026-11-20' : '2026-11-19'
-  for (const view of ['main', 'auxiliar', 'manicuristas', 'estilistas', 'juan-pablo-2.0', 'william']) {
+  for (const view of ['manicuristas', 'estilistas', 'juan-pablo-2.0', 'william']) {
     const html = await readFile(path.join(root, 'htmls', `${view}.html`), 'utf8')
     const start = html.indexOf('      const finalizedGroups = historyGroups.filter(isFinalized);')
     const end = html.indexOf('      const workerColumns =', start)
